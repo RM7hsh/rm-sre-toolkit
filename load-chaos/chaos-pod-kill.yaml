@@ -1,0 +1,14 @@
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: kill-telemetry-api-pod
+  namespace: chaos-mesh
+spec:
+  action: pod-kill
+  mode: one
+  selector:
+    namespaces:
+      - telemetry
+    labelSelectors:
+      app.kubernetes.io/name: telemetry-api
+  gracePeriod: 0
