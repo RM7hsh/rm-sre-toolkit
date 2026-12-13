@@ -1,0 +1,229 @@
+{
+  "title": "RM Cloud Platform — Containers & Pod Lifecycle (cAdvisor)",
+  "uid": "rm-cloud-cadvisor",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "time": { "from": "now-1h", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "namespace",
+        "label": "K8s Namespace",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+        "query": "label_values(kube_pod_info, namespace)",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "refresh": 2
+      },
+      {
+        "name": "pod",
+        "label": "K8s Pod",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+        "query": "label_values(kube_pod_info{namespace=~\"$namespace\"}, pod)",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "refresh": 2
+      },
+      {
+        "name": "docker_host",
+        "label": "Docker VM",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+        "query": "label_values(container_last_seen{name!=\"\", pod=\"\"}, instance)",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "refresh": 2
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 100,
+      "type": "row",
+      "title": "Cluster & Docker Container Lifecycle Overview",
+      "gridPos": { "x": 0, "y": 0, "w": 24, "h": 1 },
+      "collapsed": false
+    },
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Running K8s Pods",
+      "gridPos": { "x": 0, "y": 1, "w": 6, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+      "targets": [{ "expr": "count(kube_pod_status_phase{phase=\"Running\", namespace=~\"$namespace\"} == 1)", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "short", "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }] } } }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Container Restarts (1h)",
+      "gridPos": { "x": 6, "y": 1, "w": 6, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+      "targets": [{ "expr": "round(sum(increase(kube_pod_container_status_restarts_total{namespace=~\"$namespace\", pod=~\"$pod\"}[1h]))) or vector(0)", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "short", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 1 }, { "color": "red", "value": 5 }] } } }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "OOMKilled Containers",
+      "gridPos": { "x": 12, "y": 1, "w": 6, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+      "targets": [{ "expr": "sum(kube_pod_container_status_terminated_reason{reason=\"OOMKilled\", namespace=~\"$namespace\"}) or vector(0)", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "short", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "red", "value": 1 }] } } }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Active Docker VM Containers",
+      "gridPos": { "x": 18, "y": 1, "w": 6, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+      "targets": [{ "expr": "count(time() - container_last_seen{name!=\"\", pod=\"\", instance=~\"$docker_host\"} < 60)", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "short", "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "blue", "value": null }] } } }
+    },
+    {
+      "id": 200,
+      "type": "row",
+      "title": "Kubernetes Pod & Container Resource Usage (kubelet cAdvisor)",
+      "gridPos": { "x": 0, "y": 5, "w": 24, "h": 1 },
+      "collapsed": false
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Top K8s Containers — CPU Usage (cores)",
+      "gridPos": { "x": 0, "y": 6, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+      "targets": [{
+        "expr": "topk(12, sum by (namespace, pod, container) (rate(container_cpu_usage_seconds_total{container!=\"\", container!=\"POD\", namespace=~\"$namespace\", pod=~\"$pod\"}[$__rate_interval])))",
+        "legendFormat": "{{namespace}}/{{pod}} ({{container}})",
+        "refId": "A"
+      }],
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 3 } },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"] } }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Top K8s Containers — Working Set Memory",
+      "gridPos": { "x": 12, "y": 6, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+      "targets": [{
+        "expr": "topk(12, sum by (namespace, pod, container) (container_memory_working_set_bytes{container!=\"\", container!=\"POD\", namespace=~\"$namespace\", pod=~\"$pod\"}))",
+        "legendFormat": "{{namespace}}/{{pod}} ({{container}})",
+        "refId": "A"
+      }],
+      "fieldConfig": { "defaults": { "unit": "bytes", "decimals": 1 } },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"] } }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "K8s Container Network I/O (RX + TX bytes/sec)",
+      "gridPos": { "x": 0, "y": 14, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+      "targets": [
+        {
+          "expr": "topk(8, sum by (namespace, pod) (rate(container_network_receive_bytes_total{namespace=~\"$namespace\", pod=~\"$pod\"}[$__rate_interval])))",
+          "legendFormat": "RX {{namespace}}/{{pod}}",
+          "refId": "A"
+        },
+        {
+          "expr": "topk(8, sum by (namespace, pod) (rate(container_network_transmit_bytes_total{namespace=~\"$namespace\", pod=~\"$pod\"}[$__rate_interval])))",
+          "legendFormat": "TX {{namespace}}/{{pod}}",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "Bps" } }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "K8s Pod Restarts & Non-Ready Pods",
+      "gridPos": { "x": 12, "y": 14, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+      "targets": [
+        {
+          "expr": "sum by (namespace, pod, container) (increase(kube_pod_container_status_restarts_total{namespace=~\"$namespace\", pod=~\"$pod\"}[$__rate_interval])) > 0",
+          "legendFormat": "Restart {{namespace}}/{{pod}}",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (namespace, phase) (kube_pod_status_phase{phase!=\"Running\", phase!=\"Succeeded\", namespace=~\"$namespace\"} == 1)",
+          "legendFormat": "{{namespace}} [{{phase}}]",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short" } }
+    },
+    {
+      "id": 300,
+      "type": "row",
+      "title": "Docker VM Containers (obs-01, wiki-01, nora-01 cAdvisor 128Mi)",
+      "gridPos": { "x": 0, "y": 22, "w": 24, "h": 1 },
+      "collapsed": false
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Docker Containers — CPU Usage (cores)",
+      "gridPos": { "x": 0, "y": 23, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+      "targets": [{
+        "expr": "sum by (instance, name) (rate(container_cpu_usage_seconds_total{name!=\"\", pod=\"\", instance=~\"$docker_host\"}[$__rate_interval]))",
+        "legendFormat": "{{instance}} / {{name}}",
+        "refId": "A"
+      }],
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 4 } },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"] } }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Docker Containers — Memory RSS",
+      "gridPos": { "x": 12, "y": 23, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+      "targets": [{
+        "expr": "sum by (instance, name) (container_memory_rss{name!=\"\", pod=\"\", instance=~\"$docker_host\"})",
+        "legendFormat": "{{instance}} / {{name}}",
+        "refId": "A"
+      }],
+      "fieldConfig": { "defaults": { "unit": "bytes", "decimals": 1 } },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"] } }
+    },
+    {
+      "id": 11,
+      "type": "table",
+      "title": "Container Lifecycle & Resource Limits Inventory (K8s)",
+      "gridPos": { "x": 0, "y": 31, "w": 24, "h": 9 },
+      "datasource": { "type": "prometheus", "uid": "victoriametrics" },
+      "targets": [
+        {
+          "expr": "kube_pod_container_status_ready{namespace=~\"$namespace\", pod=~\"$pod\"}",
+          "format": "table",
+          "instant": true,
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "links": [
+            {
+              "title": "Open Container Logs in VictoriaLogs",
+              "url": "/explore?orgId=1&left=%5B%22now-1h%22,%22now%22,%22victorialogs%22,%7B%22expr%22:%22${__data.fields.pod}%22%7D%5D"
+            },
+            {
+              "title": "Inspect Service Traces in Tempo",
+              "url": "/explore?orgId=1&left=%5B%22now-1h%22,%22now%22,%22tempo%22,%7B%22queryType%22:%22search%22%7D%5D"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

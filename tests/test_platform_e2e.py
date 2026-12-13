@@ -82,9 +82,16 @@ class PlatformE2ETests(unittest.TestCase):
             ("vm.lab.rm.se", "/health", (200,)),
             ("vlogs.lab.rm.se", "/health", (200,)),
             ("tempo.lab.rm.se", "/ready", (200,)),
+            ("tempo.lab.rm.se", "/", (200, 302)),
+            ("ca.lab.rm.se", "/", (200,)),
+            ("ca.lab.rm.se", "/rm-cloud-root-ca.crt", (200,)),
+            ("ca.lab.rm.se", "/rm-cloud-root-ca.cer", (200,)),
+            ("ca.lab.rm.se", "/install-linux.sh", (200,)),
+            ("podinfo.lab.rm.se", "/api/info", (200,)),
             ("hubble.lab.rm.se", "/", (200,)),
             ("vault.lab.rm.se", "/v1/sys/health", (200,)),
             ("nora.lab.rm.se", "/", (200, 303)),
+            ("hub.lab.rm.se", "/status.php", (200,)),
         ]:
             st, _, _ = req(f"https://{host}{path}", allow_codes=expected)
             self.assertIn(st, expected, f"{host}{path} returned unexpected HTTP {st}")
@@ -113,16 +120,31 @@ class PlatformE2ETests(unittest.TestCase):
     def test_04_observability_dashboards_and_targets(self):
         _, _, body = req("https://grafana.lab.rm.se/api/search?type=dash-db", headers=basic_auth("admin", CREDS["GRAFANA_ADMIN_PASSWORD"]))
         uids = {d["uid"] for d in json.loads(body)}
-        for required in ("rm-cloud-overview", "rm-cloud-memory", "rm-cloud-haproxy"):
+        for required in ("rm-cloud-overview", "rm-cloud-memory", "rm-cloud-haproxy", "rm-cloud-cadvisor"):
             self.assertIn(required, uids, f"Missing dashboard {required}")
         _, _, down_check = req("http://192.168.77.239:8429/targets")
         self.assertNotIn("state=down", down_check, "Found DOWN target in vmagent")
+        for promql in (
+            'count(container_memory_rss{name!="",pod=""})',
+            'count(container_memory_working_set_bytes{container!="",container!="POD"})',
+            'count(kube_pod_status_phase{phase="Running"}==1)',
+        ):
+            qurl = "http://192.168.77.239:8428/api/v1/query?query=" + urllib.parse.quote(promql)
+            _, _, res = req(qurl)
+            val = float(json.loads(res)["data"]["result"][0]["value"][1])
+            self.assertGreater(val, 0, f"Empty metric for {promql}")
+        req("https://podinfo.lab.rm.se/")
+        _, _, svc_tags = req("https://tempo.lab.rm.se/api/search/tag/service.name/values")
+        self.assertIn("podinfo", json.loads(svc_tags).get("tagValues", []), "Expected podinfo service in Tempo")
+        _, _, tempo_search = req("https://tempo.lab.rm.se/api/search?limit=5")
+        self.assertGreater(len(json.loads(tempo_search).get("traces", [])), 0, "Expected traces in Tempo")
 
     def test_05_rbac_tiers_across_keycloak_gitea_argocd(self):
         # 1. Keycloak groups claim verification
         for user, pw, expected_grp in [
             (CREDS["RM_ENG_USER"], CREDS["RM_ENG_PASSWORD"], "engineers"),
             (CREDS["RM_DEV_USER"], CREDS["RM_DEV_PASSWORD"], "developers"),
+            (CREDS["RM_PM_USER"], CREDS["RM_PM_PASSWORD"], "pm"),
             (CREDS["RM_JR_USER"], CREDS["RM_JR_PASSWORD"], "juniors"),
         ]:
             tok = keycloak_token("grafana", OIDC["GRAFANA_OIDC_SECRET"], user, pw)
@@ -141,6 +163,26 @@ class PlatformE2ETests(unittest.TestCase):
         prot = json.loads(bp)
         self.assertTrue(len(prot) >= 1 and not prot[0]["enable_push"], "app-dev main branch must block direct push")
 
+        # 2b. Granular corporate RBAC: monitoring-ops (rm-dev write, rm-jr read), ansible-core-roles (rm-dev read-only)
+        _, _, mon_dev = req("https://git.lab.rm.se/api/v1/repos/monitoring-ops/infra-monitoring", headers=basic_auth(CREDS["RM_DEV_USER"], CREDS["RM_DEV_PASSWORD"]))
+        self.assertTrue(json.loads(mon_dev)["permissions"]["push"])
+        _, _, core_dev = req("https://git.lab.rm.se/api/v1/repos/platform-ops/ansible-core-roles", headers=basic_auth(CREDS["RM_DEV_USER"], CREDS["RM_DEV_PASSWORD"]))
+        self.assertTrue(json.loads(core_dev)["permissions"]["pull"])
+        self.assertFalse(json.loads(core_dev)["permissions"]["push"])
+        st_hidden, _, _ = req("https://git.lab.rm.se/api/v1/repos/platform-ops/rm-infra-bootstrap", headers=basic_auth(CREDS["RM_DEV_USER"], CREDS["RM_DEV_PASSWORD"]), allow_codes=(404,))
+        self.assertEqual(st_hidden, 404)
+        _, _, mon_jr = req("https://git.lab.rm.se/api/v1/repos/monitoring-ops/infra-monitoring", headers=basic_auth(CREDS["RM_JR_USER"], CREDS["RM_JR_PASSWORD"]))
+        self.assertFalse(json.loads(mon_jr)["permissions"]["push"])
+
+        # 2c. Base container registry org RBAC (engineers=write, developers & juniors=read-only)
+        _, _, base_eng = req("https://git.lab.rm.se/api/v1/repos/base/alpine", headers=basic_auth(CREDS["RM_ENG_USER"], CREDS["RM_ENG_PASSWORD"]))
+        self.assertTrue(json.loads(base_eng)["permissions"]["push"])
+        _, _, base_dev = req("https://git.lab.rm.se/api/v1/repos/base/alpine", headers=basic_auth(CREDS["RM_DEV_USER"], CREDS["RM_DEV_PASSWORD"]))
+        self.assertTrue(json.loads(base_dev)["permissions"]["pull"])
+        self.assertFalse(json.loads(base_dev)["permissions"]["push"])
+        _, _, base_jr = req("https://git.lab.rm.se/api/v1/repos/base/alpine", headers=basic_auth(CREDS["RM_JR_USER"], CREDS["RM_JR_PASSWORD"]))
+        self.assertFalse(json.loads(base_jr)["permissions"]["push"])
+
         # 3. ArgoCD OIDC RBAC: rm-eng can get apps; verify OIDC browser flow works for rm-dev & rm-jr & rm7
         for user, pw in [
             (CREDS["RM7_USER"], CREDS["RM7_PASSWORD"]),
@@ -155,6 +197,44 @@ class PlatformE2ETests(unittest.TestCase):
             self.assertIsNotNone(m)
             _, fin, _ = req(html.unescape(m.group(1)), method="POST", data={"username": user, "password": pw, "credentialId": ""}, opener=opener)
             self.assertTrue(any(c.name == "argocd.token" for c in cj), f"ArgoCD OIDC cookie missing for {user} ({fin})")
+
+    def test_06_nora_base_registry_velero_kyverno(self):
+        st, _, nora_stats = req("http://192.168.77.237:4000/api/ui/stats")
+        self.assertEqual(st, 200)
+        self.assertGreaterEqual(json.loads(nora_stats).get("docker", 0), 1)
+        st_acng, _, _ = req("http://192.168.77.237:3142/acng-report.html")
+        self.assertEqual(st_acng, 200)
+
+        _, _, pkgs_raw = req("https://git.lab.rm.se/api/v1/packages/base?limit=50", headers=basic_auth(GITEA["GITEA_USER"], GITEA["GITEA_PASSWORD"]))
+        pkg_names = {p["name"] for p in json.loads(pkgs_raw) if p["type"] == "container"}
+        for expected_img in ("alpine", "ubuntu", "nginx", "distroless-static", "golang", "python", "devsecops-runner"):
+            self.assertIn(expected_img, pkg_names, f"Missing base/* container image: {expected_img}")
+
+        kc = os.path.join(ROOT_DIR, "secrets/kubeconfig")
+        vpol = subprocess.check_output(["kubectl", "--kubeconfig", kc, "get", "validatingpolicy", "require-internal-registry", "-o", "jsonpath={.status.conditionStatus.ready}"], text=True)
+        # Validate policy exists and schedule/backups exist
+        sched = subprocess.check_output(["kubectl", "--kubeconfig", kc, "-n", "velero", "get", "schedule", "rm-weekly-critical", "-o", "jsonpath={.spec.schedule}"], text=True).strip()
+        self.assertEqual(sched, "0 3 * * 0")
+        bkp = subprocess.check_output(["kubectl", "--kubeconfig", kc, "-n", "velero", "get", "backup.velero.io", "rm-baseline-verify", "-o", "jsonpath={.status.phase}"], text=True).strip()
+        self.assertEqual(bkp, "Completed")
+
+    def test_07_nextcloud_hub_talk_deck_and_alert_bridge(self):
+        hdrs = basic_auth("admin", CREDS["NEXTCLOUD_ADMIN_PASSWORD"])
+        hdrs["OCS-APIRequest"] = "true"
+        hdrs["Accept"] = "application/json"
+        st, _, rooms_raw = req("https://hub.lab.rm.se/ocs/v2.php/apps/spreed/api/v4/room", headers=hdrs)
+        self.assertEqual(st, 200)
+        rooms = {r["name"] for r in json.loads(rooms_raw)["ocs"]["data"]}
+        for ch in ("infra-alerts", "ops-engineers", "dev-backend", "pm-projects"):
+            self.assertIn(ch, rooms, f"Missing Talk channel {ch}")
+
+        st_b, _, boards_raw = req("https://hub.lab.rm.se/index.php/apps/deck/api/v1.0/boards", headers=hdrs)
+        self.assertEqual(st_b, 200)
+        self.assertIn("RM Cloud Platform Operations", {b["title"] for b in json.loads(boards_raw)})
+
+        st_wh, _, wh_body = req("http://192.168.77.192:8080/healthz")
+        self.assertEqual(st_wh, 200)
+        self.assertIn("ok", wh_body)
 
 
 if __name__ == "__main__":
