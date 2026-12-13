@@ -56,7 +56,7 @@
       "datasource": { "type": "prometheus", "uid": "victoriametrics" },
       "targets": [
         {
-          "expr": "sum(rate(telemetry_http_requests_total{status=~\"5..\"}[$__rate_interval])) / clamp_min(sum(rate(telemetry_http_requests_total[$__rate_interval])), 1)",
+          "expr": "(sum(rate(telemetry_http_requests_total{status=~\"5..\"}[$__rate_interval])) / clamp_min(sum(rate(telemetry_http_requests_total[$__rate_interval])), 1)) or vector(0)",
           "refId": "A"
         }
       ],
@@ -158,7 +158,7 @@
       "datasource": { "type": "victorialogs", "uid": "victorialogs" },
       "targets": [
         {
-          "expr": "level:error OR error",
+          "expr": "(level:error OR error) -process_exec -process_exit",
           "refId": "A"
         }
       ]
